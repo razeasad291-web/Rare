@@ -71,7 +71,7 @@ function FounderVideoCard({
           loop
           playsInline
           autoPlay={sectionInView}
-          preload={sectionInView ? 'auto' : 'none'}
+          preload={sectionInView ? 'metadata' : 'none'}
           onCanPlay={(e) => {
             if (sectionInView && e.currentTarget.paused) {
               e.currentTarget.muted = true;
@@ -181,7 +181,7 @@ function FounderVideoCard({
  * horizontal slider of founder review videos.
  */
 export default function TrustIndexSection({ reducedMotion = false }: TrustIndexSectionProps) {
-  const { ref: sectionRef, inView: sectionInView } = useInViewport<HTMLElement>('420px 0px', false);
+  const { ref: sectionRef, inView: sectionInView } = useInViewport<HTMLElement>('200px 0px', false);
   const [activeVideo, setActiveVideo] = useState<FounderReviewVideo | null>(null);
 
   // Duplicate list for seamless infinite right-to-left loop

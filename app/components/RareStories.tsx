@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
 import type { RareStory } from '../data/studio';
+import { isLightweightPreviewVideo } from './portfolioWorldMedia';
 import StoryLamp3D from './StoryLamp3D';
 
 interface StoryCircleProps {
@@ -25,7 +26,13 @@ function StoryCircle({ story, seen, isViewerOpen, reducedMotion, lit, index, isM
   const [videoFailed, setVideoFailed] = useState(false);
   const [hovered, setHovered] = useState(false);
 
-  const hasVideo = Boolean(story.videoUrl && story.videoUrl.trim().length > 0 && !videoFailed);
+  const isFastClip = isLightweightPreviewVideo(story.videoUrl);
+  const hasVideo = Boolean(
+    story.videoUrl &&
+      story.videoUrl.trim().length > 0 &&
+      !videoFailed &&
+      (isFastClip && (!isMobile || index < 4))
+  );
   const allowPreviewPlay = hasVideo && !reducedMotion && !isViewerOpen;
 
   useEffect(() => {
@@ -42,7 +49,7 @@ function StoryCircle({ story, seen, isViewerOpen, reducedMotion, lit, index, isM
           setInView(false);
         }
       },
-      { rootMargin: '1200px 0px', threshold: 0.01 }
+      { rootMargin: '220px 0px', threshold: 0.05 }
     );
     io.observe(el);
     return () => io.disconnect();
@@ -175,7 +182,7 @@ function StoryCircle({ story, seen, isViewerOpen, reducedMotion, lit, index, isM
                 loop
                 playsInline
                 autoPlay={allowPreviewPlay && inView}
-                preload={hasEntered ? 'auto' : 'none'}
+                preload={hasEntered ? 'metadata' : 'none'}
                 onCanPlay={(e) => {
                   if (allowPreviewPlay && inView && e.currentTarget.paused) {
                     e.currentTarget.muted = true;

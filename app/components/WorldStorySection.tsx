@@ -41,18 +41,21 @@ const STORY_PARAGRAPHS: StoryToken[][] = [
  * calm, minimal baseline with zero hover animation gimmicks.
  */
 const ECOSYSTEM_MARKS = [
-  { id: 'apple', label: 'Apple', src: '/logos/apple.svg', height: 26 },
-  { id: 'louis-vuitton', label: 'Louis Vuitton', src: '/logos/louis-vuitton.svg', height: 34 },
+  { id: 'apple', label: 'Apple', src: '/logos/apple.svg', height: 28 },
+  { id: 'google', label: 'Google', src: '/logos/google.svg', height: 27 },
+  { id: 'nvidia', label: 'NVIDIA', src: '/logos/nvidia.svg', height: 22 },
+  { id: 'microsoft', label: 'Microsoft', src: '/logos/microsoft.svg', height: 23 },
+  { id: 'meta', label: 'Meta', src: '/logos/meta.svg', height: 20 },
+  { id: 'tesla', label: 'Tesla', src: '/logos/tesla.svg', height: 26 },
+  { id: 'stripe', label: 'Stripe', src: '/logos/stripe.svg', height: 26 },
+  { id: 'sony', label: 'Sony', src: '/logos/sony.svg', height: 17 },
+  { id: 'netflix', label: 'Netflix', src: '/logos/netflix.svg', height: 25 },
+  { id: 'dyson', label: 'Dyson', src: '/logos/dyson.svg', height: 24 },
   { id: 'cartier', label: 'Cartier', src: '/logos/cartier.svg', height: 26 },
   { id: 'tiffany', label: 'Tiffany & Co.', src: '/logos/tiffany.svg', height: 17 },
-  { id: 'rolex', label: 'Rolex', src: '/logos/rolex.svg', height: 22 },
-  { id: 'hermes', label: 'Hermès', src: '/logos/hermes.svg', height: 21 },
-  { id: 'gucci', label: 'Gucci', src: '/logos/gucci.svg', height: 20 },
-  { id: 'loro-piana', label: 'Loro Piana', src: '/logos/loro-piana.svg', height: 24 },
-  { id: 'prada', label: 'Prada', src: '/logos/prada.svg', height: 19 },
-  { id: 'chanel', label: 'Chanel', src: '/logos/chanel.svg', height: 30 },
-  { id: 'dior', label: 'Dior', src: '/logos/dior.svg', height: 26 },
-  { id: 'dyson', label: 'Dyson', src: '/logos/dyson.svg', height: 24 },
+  { id: 'gucci', label: 'Gucci', src: '/logos/gucci.svg', height: 19 },
+  { id: 'prada', label: 'Prada', src: '/logos/prada.svg', height: 18 },
+  { id: 'chanel', label: 'Chanel', src: '/logos/chanel.svg', height: 28 },
 ] as const;
 
 function RealBrandLogo({

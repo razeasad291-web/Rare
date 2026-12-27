@@ -3,7 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import type { Project } from '../data/studio';
-import { buildExhibitionMediaCatalog, buildPreviewVideoWall } from './portfolioWorldMedia';
+import {
+  buildExhibitionMediaCatalog,
+  buildPreviewVideoWall,
+  isLightweightPreviewVideo,
+} from './portfolioWorldMedia';
 
 interface PortfolioWorldPreviewProps {
   projects: Project[];
@@ -11,7 +15,7 @@ interface PortfolioWorldPreviewProps {
   onEnter: () => void;
 }
 
-const PREVIEW_COLS = 7;
+const PREVIEW_COLS = 5;
 const PREVIEW_ROWS = 3;
 
 interface PreviewScreenTileProps {
@@ -71,7 +75,7 @@ function PreviewScreenTile({ media, transform, width, height, shouldPlay }: Prev
           loop
           playsInline
           autoPlay={shouldPlay}
-          preload={shouldPlay ? 'auto' : 'none'}
+          preload="metadata"
           onCanPlay={(e) => {
             if (shouldPlay && e.currentTarget.paused) {
               e.currentTarget.muted = true;
@@ -127,16 +131,20 @@ export default function PortfolioWorldPreview({
     }
     const io = new IntersectionObserver(
       (entries) => setInView(entries.some((e) => e.isIntersecting)),
-      { rootMargin: '1400px 0px', threshold: 0.01 }
+      { rootMargin: '260px 0px', threshold: 0.01 }
     );
     io.observe(el);
     return () => io.disconnect();
   }, []);
 
   const catalog = useMemo(() => buildExhibitionMediaCatalog(projects), [projects]);
+  const fastCatalog = useMemo(() => {
+    const fast = catalog.filter((item) => isLightweightPreviewVideo(item.videoUrl));
+    return fast.length > 0 ? fast : catalog;
+  }, [catalog]);
   const tiles = useMemo(
-    () => buildPreviewVideoWall(catalog, PREVIEW_COLS, PREVIEW_ROWS),
-    [catalog]
+    () => buildPreviewVideoWall(fastCatalog, isMobile ? 3 : PREVIEW_COLS, PREVIEW_ROWS),
+    [fastCatalog, isMobile]
   );
 
   // Curved panoramic aperture dimensions
@@ -328,9 +336,14 @@ export default function PortfolioWorldPreview({
               }}
             >
               {tiles.map((item) => {
-                const thetaDeg = (item.col - halfCols) * geo.stepDeg;
+                const cols = isMobile ? 3 : PREVIEW_COLS;
+                const activeHalfCols = (cols - 1) / 2;
+                const thetaDeg = (item.col - activeHalfCols) * geo.stepDeg;
                 const y = (item.row - halfRows) * rowPitch;
-                const shouldPlay = inView && !reducedMotion;
+                const isHeroTile = isMobile
+                  ? item.row === 1
+                  : item.col >= 1 && item.col <= cols - 2 && item.row === 1;
+                const shouldPlay = inView && !reducedMotion && isHeroTile;
 
                 return (
                   <PreviewScreenTile

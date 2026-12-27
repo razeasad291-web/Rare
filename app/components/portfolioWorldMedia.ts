@@ -49,6 +49,25 @@ export function cleanProjectTitle(title: string): string {
   return title.replace(/^Placeholder\s+\d+\s+[—-]\s+/i, '').trim() || title;
 }
 
+const HEAVY_PREVIEW_IDS = new Set([
+  '1e8034f3379945c3ae5b9cd53533f41d.mov',
+  '1ee9d9b23b53438e8b24aa23059abdfa.mp4',
+  'b5b0a6dc352a41968f9485a410145b95.mp4',
+  '566499bfd63846b987878ef56f96adf2.mp4',
+  '15aec6ff255047d3b4de8e2880373072.mp4',
+]);
+
+/** True when a clip is a compact web-ready MP4 suitable for instant autoplay mosaics & thumbnails. */
+export function isLightweightPreviewVideo(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim().toLowerCase();
+  if (!trimmed || trimmed.endsWith('.mov')) return false;
+  for (const id of HEAVY_PREVIEW_IDS) {
+    if (trimmed.includes(id)) return false;
+  }
+  return true;
+}
+
 function getToneForProject(project: Project, variantOffset: number): ExhibitionMediaItem['tone'] {
   if (project.layoutStyle === 'pink-split') {
     return variantOffset % 2 === 0 ? 'rose' : 'obsidian';

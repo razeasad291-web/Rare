@@ -147,10 +147,11 @@ const SUN_DIR = new THREE.Vector3(-0.78, 0.42, 0.56).normalize();
 const _tmpVec = new THREE.Vector3();
 const _tmpNormal = new THREE.Vector3();
 const _projVec = new THREE.Vector3();
-const _colorPearl = new THREE.Color('#f7f8fb');
-const _colorEmerald = new THREE.Color('#34d399');
-const _colorArcBase = new THREE.Color('#e2e8f0');
-const _colorArcEmerald = new THREE.Color('#34d399');
+const _colorPearl = new THREE.Color('#eef6ff');
+const _colorPinActive = new THREE.Color('#ffffff');
+const _colorArcBase = new THREE.Color('#a9d0ff');
+const _colorArcWhite = new THREE.Color('#ffffff');
+const _colorRingBlueWhite = new THREE.Color('#cfe7ff');
 const _zAxis = new THREE.Vector3(0, 0, 1);
 
 function latLonToVec3(latDeg: number, lonDeg: number, radius: number, out = new THREE.Vector3()): THREE.Vector3 {
@@ -215,8 +216,7 @@ const EARTH_FRAG = /* glsl */ `
   uniform sampler2D uCloudMap;
   uniform vec3 uSunDir;
   uniform float uCloudOffset;
-  uniform float uReveal;
-  uniform float uExitFade;
+  uniform float uTime;
 
   varying vec2 vUv;
   varying vec3 vWorldNormal;
@@ -226,7 +226,20 @@ const EARTH_FRAG = /* glsl */ `
     vec3 c = texture2D(tex, uv).rgb;
     float edge = smoothstep(0.0, 0.045, min(uv.x, 1.0 - uv.x));
     vec3 cWrap = texture2D(tex, vec2(fract(uv.x + 0.5), uv.y)).rgb;
-    return mix(mix(c, cWrap, 0.18), c, edge);
+    return mix(mix(c, cWrap, 0.14), c, edge);
+  }
+
+  // Multi-directional flowing ocean wave heightfield (seamless around longitude)
+  float oceanWave(vec2 uv, float t) {
+    float lon = uv.x * 6.2831853;
+    float lat = uv.y * 3.1415926;
+    float w = 0.0;
+    w += sin(lon * 28.0 + lat * 12.0 - t * 1.15) * 0.34;
+    w += sin(lon * 44.0 - lat * 26.0 + t * 0.85) * 0.24;
+    w += cos(lon * 68.0 + lat * 42.0 - t * 1.65) * 0.18;
+    w += sin(lon * 96.0 - lat * 58.0 + t * 2.05) * 0.12;
+    w += cos(lon * 132.0 + lat * 74.0 - t * 2.4) * 0.08;
+    return w;
   }
 
   void main() {
@@ -240,49 +253,90 @@ const EARTH_FRAG = /* glsl */ `
     vec3 dayCol = sampleSeamless(uDayMap, vUv);
     vec3 nightCol = sampleSeamless(uNightMap, vUv);
 
+    // Subtle procedural continental height relief using local albedo luminance derivatives
+    vec2 dxUv = vec2(0.0012, 0.0);
+    vec2 dyUv = vec2(0.0, 0.0012);
+    float lumC = dot(dayCol, vec3(0.299, 0.587, 0.114));
+    float lumX = dot(sampleSeamless(uDayMap, vec2(fract(vUv.x + dxUv.x), vUv.y)), vec3(0.299, 0.587, 0.114));
+    float lumY = dot(sampleSeamless(uDayMap, vec2(vUv.x, clamp(vUv.y + dyUv.y, 0.0, 1.0))), vec3(0.299, 0.587, 0.114));
+
     vec2 cloudUv = vec2(fract(vUv.x + uCloudOffset), vUv.y);
-    float cloudShadow = sampleSeamless(uCloudMap, cloudUv + vec2(-0.004, 0.003)).r;
-    cloudShadow = smoothstep(0.22, 0.78, cloudShadow);
+    float cloudShadow = sampleSeamless(uCloudMap, cloudUv + vec2(-0.0045, 0.0032)).r;
+    cloudShadow = smoothstep(0.2, 0.78, cloudShadow);
 
-    float oceanMask = smoothstep(0.015, 0.16, dayCol.b - max(dayCol.r, dayCol.g * 0.92));
+    // Accurate ocean mask (separates deep/coastal seas cleanly from continents & polar ice)
+    float waterDiff = dayCol.b - max(dayCol.r * 1.05, dayCol.g * 0.94);
+    float oceanMask = smoothstep(0.008, 0.14, waterDiff) * (1.0 - smoothstep(0.72, 0.92, lumC));
+    float landMask = 1.0 - oceanMask;
 
-    float sunFactor = smoothstep(-0.35, 0.42, ndl);
-    float terminator = exp(-pow((ndl + 0.04) / 0.22, 2.0));
+    // Construct tangent frame on sphere for crisp wave & mountain normal perturbation
+    vec3 upAxis = abs(N.y) < 0.98 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 T = normalize(cross(upAxis, N));
+    vec3 B = normalize(cross(N, T));
 
-    // Opposite-side soft fill light + camera-facing ambient so Earth NEVER turns black when spun
-    vec3 fillDir = normalize(vec3(0.76, 0.22, 0.72));
-    float ndf = max(0.0, dot(N, fillDir));
+    // Flowing animated ocean surface normals
+    float eps = 0.0016;
+    float h0 = oceanWave(vUv, uTime);
+    float hx = oceanWave(vUv + vec2(eps, 0.0), uTime);
+    float hy = oceanWave(vUv + vec2(0.0, eps), uTime);
+    vec3 oceanN = normalize(N + (T * (h0 - hx) + B * (h0 - hy)) * 0.24 * oceanMask);
 
-    // Preserve vivid natural satellite color with gentle contrast & balanced lighting
-    float luma = dot(dayCol, vec3(0.299, 0.587, 0.114));
-    vec3 vividDay = clamp(mix(vec3(luma), dayCol, 1.24), 0.0, 1.0);
-    vec3 richDay = vividDay * mix(1.06, 1.18, oceanMask);
-    vec3 ambientShadow = vividDay * (0.28 + 0.1 * ndv);
+    // Subtle crisp land relief normal for tactile HDR mountain shading
+    vec3 landN = normalize(N + (T * (lumC - lumX) + B * (lumC - lumY)) * 1.15 * landMask);
+    vec3 surfN = normalize(mix(landN, oceanN, oceanMask));
 
-    float shadowMult = 1.0 - cloudShadow * 0.2 * sunFactor;
-    vec3 litSurface = mix(ambientShadow, richDay * (0.5 + 0.78 * max(0.0, ndl)), sunFactor) * shadowMult;
-    // Soft sculpted neutral opposite fill so spinning never drops into a black hemisphere
-    litSurface += vividDay * vec3(0.22, 0.22, 0.225) * (0.3 + 0.7 * ndf);
-    litSurface += vec3(0.14, 0.12, 0.1) * terminator * 0.12 * (0.4 + 0.6 * (1.0 - oceanMask));
+    float sNdl = dot(surfN, L);
+    float sunFactor = smoothstep(-0.34, 0.44, ndl);
+    float terminator = exp(-pow((ndl + 0.03) / 0.22, 2.0));
 
-    // Crisp sunlight specular glint over oceans
-    vec3 H = normalize(L + V);
-    float specPow = mix(18.0, 58.0, oceanMask);
-    float spec = pow(max(0.0, dot(N, H)), specPow) * oceanMask * (0.25 + 0.75 * sunFactor) * (1.0 - cloudShadow * 0.8);
-    litSurface += vec3(0.98, 0.97, 0.95) * spec * 0.36;
+    // Balanced multi-angle studio fill so spinning never drops any hemisphere into blackness
+    vec3 fillDir = normalize(vec3(0.72, 0.26, 0.72));
+    vec3 rimDir = normalize(vec3(0.12, -0.45, -0.88));
+    float ndf = max(0.0, dot(surfN, fillDir));
+    float ndr = max(0.0, dot(surfN, rimDir));
 
-    // Gentle warm city lights showing subtly on shaded side without darkening the planet
-    float nightMask = smoothstep(0.22, -0.32, ndl);
+    // Vivid HDR natural satellite color grading
+    vec3 vividDay = clamp(mix(vec3(lumC), dayCol, 1.28), 0.0, 1.0);
+    // Flowing translucent sapphire-turquoise ocean currents & caustics
+    float flowCurrent = sin(vUv.x * 36.0 - uTime * 0.55 + sin(vUv.y * 22.0 + uTime * 0.35)) * 0.5 + 0.5;
+    float shimmerBand = pow(max(0.0, h0 * 0.5 + 0.5), 3.0);
+    vec3 oceanTint = mix(vec3(0.03, 0.14, 0.34), vec3(0.06, 0.32, 0.54), flowCurrent * 0.45 + shimmerBand * 0.35);
+    vec3 enrichedOcean = mix(vividDay * 1.16, vividDay * 0.78 + oceanTint * 0.42, 0.48);
+    vec3 richDay = mix(vividDay * 1.08, enrichedOcean, oceanMask);
+    vec3 ambientShadow = richDay * (0.34 + 0.12 * ndv);
+
+    float shadowMult = 1.0 - cloudShadow * 0.22 * sunFactor;
+    vec3 litSurface = mix(ambientShadow, richDay * (0.56 + 0.84 * max(0.0, sNdl)), sunFactor) * shadowMult;
+
+    // Gentle cool-white orbital fill so Earth stays crisp, luminous & never fades dark
+    litSurface += richDay * vec3(0.24, 0.26, 0.3) * (0.32 + 0.68 * ndf);
+    litSurface += richDay * vec3(0.1, 0.12, 0.16) * ndr * 0.35;
+    litSurface += vec3(0.18, 0.16, 0.14) * terminator * 0.14 * (0.35 + 0.65 * landMask);
+
+    // Living HDR sunlight glint & dual-lobe specular sparkles across flowing ocean waves
+    vec3 H1 = normalize(L + V);
+    vec3 H2 = normalize(fillDir + V);
+    float specBroad = pow(max(0.0, dot(oceanN, H1)), 34.0) * oceanMask;
+    float specSharp = pow(max(0.0, dot(oceanN, H1)), 128.0) * oceanMask;
+    float specFill = pow(max(0.0, dot(oceanN, H2)), 48.0) * oceanMask;
+    float oceanVis = (0.3 + 0.7 * sunFactor) * (1.0 - cloudShadow * 0.82);
+    litSurface += vec3(0.86, 0.94, 1.0) * (specBroad * 0.34 + specFill * 0.16) * oceanVis;
+    litSurface += vec3(1.0, 0.99, 0.97) * specSharp * 0.88 * oceanVis;
+    litSurface += vec3(0.45, 0.78, 1.0) * shimmerBand * oceanMask * (0.04 + 0.08 * sunFactor) * (1.0 - cloudShadow * 0.6);
+
+    // Crisp city lights on night side
+    float nightMask = smoothstep(0.2, -0.32, ndl);
     float cityStrength = smoothstep(0.1, 0.85, max(nightCol.r, max(nightCol.g, nightCol.b)));
-    vec3 cityGlow = nightCol * vec3(1.18, 1.07, 0.9) * cityStrength * nightMask * (1.0 - cloudShadow * 0.45) * 0.58;
+    vec3 cityGlow = nightCol * vec3(1.22, 1.1, 0.92) * cityStrength * nightMask * (1.0 - cloudShadow * 0.42) * 0.68;
 
-    // Crisp, neutral pearl-silver HDR limb rim for 3D volumetric pop (zero blue cast)
-    float fresnel = pow(1.0 - ndv, 3.2);
-    float rimLight = smoothstep(-0.4, 0.72, ndl);
-    vec3 innerAtmos = mix(vec3(0.86, 0.86, 0.87), vec3(0.98, 0.98, 0.97), fresnel * 0.7);
-    vec3 atmosContrib = innerAtmos * fresnel * (0.12 + 0.36 * rimLight);
+    // NASA-style icy blue-white Rayleigh atmospheric limb scattering
+    float fresnel = pow(1.0 - ndv, 3.1);
+    float rimLight = smoothstep(-0.36, 0.78, ndl);
+    vec3 innerAtmos = mix(vec3(0.48, 0.76, 1.0), vec3(0.95, 0.98, 1.0), fresnel * 0.68);
+    vec3 atmosContrib = innerAtmos * fresnel * (0.2 + 0.56 * rimLight);
 
-    vec3 finalCol = (litSurface + cityGlow + atmosContrib) * max(0.9, uExitFade);
+    // Subtle crisp tonemap clamp keeping whites luminous and details intact
+    vec3 finalCol = litSurface + cityGlow + atmosContrib;
     gl_FragColor = vec4(finalCol, 1.0);
   }
 `;
@@ -291,38 +345,34 @@ const CLOUD_FRAG = /* glsl */ `
   uniform sampler2D uCloudMap;
   uniform vec3 uSunDir;
   uniform float uCloudOffset;
-  uniform float uReveal;
-  uniform float uExitFade;
 
   varying vec2 vUv;
   varying vec3 vWorldNormal;
   varying vec3 vWorldPos;
 
   void main() {
-    vec2 uv = vec2(fract(vUv.x + uCloudOffset), vUv.y);
-    float cMain = texture2D(uCloudMap, uv).r;
-    float edge = smoothstep(0.0, 0.04, min(uv.x, 1.0 - uv.x));
-    float cWrap = texture2D(uCloudMap, vec2(fract(uv.x + 0.5), uv.y)).r;
-    float rawCloud = mix(mix(cMain, cWrap, 0.25), cMain, edge);
+    vec2 uv1 = vec2(fract(vUv.x + uCloudOffset), vUv.y);
+    vec2 uv2 = vec2(fract(vUv.x + uCloudOffset * 1.38 + 0.17), vUv.y);
+    float c1 = texture2D(uCloudMap, uv1).r;
+    float c2 = texture2D(uCloudMap, uv2).r;
+    float rawCloud = mix(c1, c2, 0.24);
 
-    float polarFade = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
-    float density = smoothstep(0.18, 0.82, rawCloud) * mix(0.35, 1.0, polarFade);
+    float polarFade = smoothstep(0.0, 0.12, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
+    float density = smoothstep(0.2, 0.8, rawCloud) * mix(0.4, 1.0, polarFade);
 
     vec3 N = normalize(vWorldNormal);
     vec3 L = normalize(uSunDir);
     vec3 V = normalize(cameraPosition - vWorldPos);
     float ndl = dot(N, L);
     float sunFactor = smoothstep(-0.24, 0.36, ndl);
-    float terminator = exp(-pow((ndl + 0.04) / 0.18, 2.0));
-    float limb = pow(1.0 - max(0.0, dot(N, V)), 2.5);
+    float limb = pow(1.0 - max(0.0, dot(N, V)), 2.4);
 
-    vec3 cloudDay = vec3(0.97, 0.97, 0.96);
-    vec3 cloudNight = vec3(0.42, 0.42, 0.43);
+    vec3 cloudDay = vec3(0.98, 0.99, 1.0);
+    vec3 cloudNight = vec3(0.46, 0.5, 0.58);
     vec3 col = mix(cloudNight, cloudDay, sunFactor);
-    col += vec3(0.18, 0.16, 0.14) * terminator * 0.12;
-    col += vec3(0.94, 0.94, 0.93) * limb * 0.1;
+    col += vec3(0.84, 0.92, 1.0) * limb * 0.16;
 
-    float alpha = density * (0.36 + 0.42 * sunFactor) * mix(0.65, 1.0, smoothstep(0.0, 0.45, uReveal)) * max(0.85, uExitFade);
+    float alpha = density * (0.34 + 0.4 * sunFactor);
     if (alpha < 0.008) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -343,8 +393,6 @@ const ATMOS_VERT = /* glsl */ `
 
 const ATMOS_FRAG = /* glsl */ `
   uniform vec3 uSunDir;
-  uniform float uReveal;
-  uniform float uExitFade;
 
   varying vec3 vNormal;
   varying vec3 vWorldPos;
@@ -353,13 +401,14 @@ const ATMOS_FRAG = /* glsl */ `
     vec3 N = normalize(vNormal);
     vec3 V = normalize(cameraPosition - vWorldPos);
     float rim = max(0.0, dot(-N, V));
-    float glow = pow(clamp(1.0 - rim, 0.0, 1.0), 3.5);
-    float outerFade = pow(clamp(rim, 0.0, 1.0), 0.7);
-    float sunSide = smoothstep(-0.42, 0.82, dot(N, normalize(uSunDir)));
+    float glow = pow(clamp(1.0 - rim, 0.0, 1.0), 3.2);
+    float outerFade = pow(clamp(rim, 0.0, 1.0), 0.72);
+    float sunSide = smoothstep(-0.36, 0.85, dot(N, normalize(uSunDir)));
 
-    vec3 col = mix(vec3(0.76, 0.76, 0.77), vec3(0.96, 0.96, 0.95), 0.38 + 0.42 * sunSide);
-    float intensity = glow * outerFade * (0.1 + 0.58 * sunSide) * smoothstep(0.0, 0.55, uReveal) * uExitFade;
-    gl_FragColor = vec4(col * intensity, intensity * 0.72);
+    // Crisp orbital icy blue-white atmospheric halo
+    vec3 col = mix(vec3(0.36, 0.68, 1.0), vec3(0.94, 0.98, 1.0), 0.35 + 0.55 * sunSide);
+    float intensity = glow * outerFade * (0.24 + 0.68 * sunSide);
+    gl_FragColor = vec4(col * intensity, intensity * 0.85);
   }
 `;
 
@@ -424,16 +473,20 @@ function EarthScene({
   const dotRefs = useRef<(THREE.Mesh | null)[]>([]);
   const ringRefs = useRef<(THREE.Mesh | null)[]>([]);
 
+  const onTextureReadyRef = useRef(onTextureReady);
+  onTextureReadyRef.current = onTextureReady;
+
   useEffect(() => {
     activeIdRef.current = activeBeaconId;
   }, [activeBeaconId]);
 
+  // Load Earth textures EXACTLY ONCE per WebGL context (never reload/dispose on click/drag!)
   const textures = useMemo(() => {
     const loader = new THREE.TextureLoader();
     let loaded = 0;
     const mark = () => {
       loaded += 1;
-      if (loaded >= 2) onTextureReady();
+      if (loaded >= 2) onTextureReadyRef.current();
     };
     const maxAniso = Math.min(8, gl.capabilities.getMaxAnisotropy());
 
@@ -455,9 +508,9 @@ function EarthScene({
     night.anisotropy = maxAniso;
 
     return { day, clouds, night };
-  }, [gl, onTextureReady]);
+  }, [gl]);
 
-  const segments = isMobile || isSoftwareGl ? 56 : 96;
+  const segments = isMobile || isSoftwareGl ? 64 : 112;
 
   const {
     earthGeo,
@@ -518,13 +571,12 @@ function EarthScene({
           uCloudMap: { value: textures.clouds },
           uSunDir: { value: SUN_DIR.clone() },
           uCloudOffset: { value: 0 },
-          uReveal: { value: reducedMotion ? 1 : 0 },
-          uExitFade: { value: 1 },
+          uTime: { value: 0 },
         },
         vertexShader: EARTH_VERT,
         fragmentShader: EARTH_FRAG,
       }),
-    [textures, reducedMotion]
+    [textures]
   );
 
   const cloudMat = useMemo(
@@ -534,15 +586,13 @@ function EarthScene({
           uCloudMap: { value: textures.clouds },
           uSunDir: { value: SUN_DIR.clone() },
           uCloudOffset: { value: 0 },
-          uReveal: { value: reducedMotion ? 1 : 0 },
-          uExitFade: { value: 1 },
         },
         vertexShader: EARTH_VERT,
         fragmentShader: CLOUD_FRAG,
         transparent: true,
         depthWrite: false,
       }),
-    [textures, reducedMotion]
+    [textures]
   );
 
   const atmosMat = useMemo(
@@ -550,8 +600,6 @@ function EarthScene({
       new THREE.ShaderMaterial({
         uniforms: {
           uSunDir: { value: SUN_DIR.clone() },
-          uReveal: { value: reducedMotion ? 1 : 0 },
-          uExitFade: { value: 1 },
         },
         vertexShader: ATMOS_VERT,
         fragmentShader: ATMOS_FRAG,
@@ -560,7 +608,7 @@ function EarthScene({
         transparent: true,
         depthWrite: false,
       }),
-    [reducedMotion]
+    []
   );
 
   const arcMaterials = useMemo(
@@ -568,9 +616,10 @@ function EarthScene({
       ARC_PAIRS.map(
         () =>
           new THREE.LineBasicMaterial({
-            color: '#e2e8f0',
+            color: '#c9e3ff',
             transparent: true,
-            opacity: 0,
+            opacity: 0.55,
+            blending: THREE.AdditiveBlending,
             depthWrite: false,
           })
       ),
@@ -592,9 +641,9 @@ function EarthScene({
       CLIENT_BEACONS.map(
         () =>
           new THREE.MeshBasicMaterial({
-            color: '#f7f8fb',
+            color: '#f2f7ff',
             transparent: true,
-            opacity: 0,
+            opacity: 0.9,
             depthWrite: false,
           })
       ),
@@ -606,10 +655,11 @@ function EarthScene({
       CLIENT_BEACONS.map(
         () =>
           new THREE.MeshBasicMaterial({
-            color: '#34d399',
+            color: '#cfe7ff',
             side: THREE.DoubleSide,
             transparent: true,
             opacity: 0,
+            blending: THREE.AdditiveBlending,
             depthWrite: false,
           })
       ),
@@ -704,15 +754,9 @@ function EarthScene({
     camera.lookAt(0, 0, 0);
 
     earthMat.uniforms.uCloudOffset.value = cloudDriftRef.current;
-    earthMat.uniforms.uReveal.value = reveal;
-    earthMat.uniforms.uExitFade.value = exitFade;
+    earthMat.uniforms.uTime.value = reducedMotion ? 0 : t;
 
     cloudMat.uniforms.uCloudOffset.value = cloudDriftRef.current;
-    cloudMat.uniforms.uReveal.value = reveal;
-    cloudMat.uniforms.uExitFade.value = exitFade;
-
-    atmosMat.uniforms.uReveal.value = reveal;
-    atmosMat.uniforms.uExitFade.value = exitFade;
 
     const grp = groupRef.current;
     if (!grp) return;
@@ -721,47 +765,46 @@ function EarthScene({
     grp.rotation.y = ctrl.yaw;
     grp.rotation.x = ctrl.pitch;
     grp.rotation.z = THREE.MathUtils.degToRad(-6.5);
-    const s = 0.94 + Math.min(1, reveal) * 0.06;
-    grp.scale.setScalar(s);
+    grp.scale.setScalar(1);
     grp.updateMatrixWorld(true);
 
-    const activityReveal = THREE.MathUtils.smoothstep(reveal, 0.34, 0.92) * exitFade;
+    const activityReveal = 1;
     const activeId = activeIdRef.current;
     const activeIdx = CLIENT_BEACONS.findIndex((b) => b.id === activeId);
 
-    // Subtle animated connection arcs — arcs linked to the active country glow softly emerald!
+    // Luminous pure white & icy blue-white geodesic connection arcs
     for (let i = 0; i < arcGeos.length; i++) {
       const arc = arcGeos[i];
       const mat = arcMaterials[i];
       if (!mat) continue;
 
       const isLinked = activeIdx >= 0 && (arc.aIdx === activeIdx || arc.bIdx === activeIdx);
-      mat.color.lerp(isLinked ? _colorArcEmerald : _colorArcBase, 1 - Math.exp(-dt * 6));
+      mat.color.lerp(isLinked ? _colorArcWhite : _colorArcBase, 1 - Math.exp(-dt * 6));
 
       if (reducedMotion) {
         arc.geometry.setDrawRange(0, arc.pointCount);
-        mat.opacity = (isLinked ? 0.52 : 0.22) * activityReveal;
+        mat.opacity = (isLinked ? 0.85 : 0.36) * activityReveal;
         continue;
       }
 
       if (isLinked) {
         arc.geometry.setDrawRange(0, arc.pointCount);
-        const shimmer = 0.42 + 0.2 * Math.sin(t * 2.2 + i);
+        const shimmer = 0.72 + 0.24 * Math.sin(t * 2.4 + i);
         mat.opacity = shimmer * activityReveal;
       } else {
-        const cycle = (t * 0.095 + i * 0.21) % 1;
-        const drawFrac = THREE.MathUtils.smoothstep(cycle, 0.04, 0.42);
-        const fadeOut = 1 - THREE.MathUtils.smoothstep(cycle, 0.72, 0.98);
+        const cycle = (t * 0.11 + i * 0.19) % 1;
+        const drawFrac = THREE.MathUtils.smoothstep(cycle, 0.02, 0.48);
+        const fadeOut = 1 - THREE.MathUtils.smoothstep(cycle, 0.78, 0.99);
         const count = Math.max(2, Math.round(drawFrac * arc.pointCount));
         arc.geometry.setDrawRange(0, count);
-        mat.opacity = 0.26 * drawFrac * fadeOut * activityReveal;
+        mat.opacity = (0.18 + 0.34 * drawFrac * fadeOut) * activityReveal;
       }
     }
 
     // Project all country beacons & auto-detect which country is facing front-center
     const camPos = camera.position;
     let bestFrontId: string | null = null;
-    let bestFrontScore = 0.56; // require country to be genuinely facing front hemisphere
+    let bestFrontScore = 0.56;
 
     const frames: ProjectedBeaconFrame[] = [];
 
@@ -783,25 +826,26 @@ function EarthScene({
         bestFrontId = b.id;
       }
 
-      // 3D surface pin dot — smoothly ignites into glowing emerald green when active!
+      // 3D surface pin dot — luminous white/icy-blue when active
       const dotMesh = dotRefs.current[i];
       const dotMat = dotMaterials[i];
       const frontVis = THREE.MathUtils.smoothstep(facing, 0.06, 0.3);
-      dotMat.opacity = (isActive ? 1.0 : 0.78) * frontVis * activityReveal;
-      dotMat.color.lerp(isActive ? _colorEmerald : _colorPearl, 1 - Math.exp(-dt * 8));
+      dotMat.opacity = (isActive ? 1.0 : 0.82) * frontVis * activityReveal;
+      dotMat.color.lerp(isActive ? _colorPinActive : _colorPearl, 1 - Math.exp(-dt * 8));
       if (dotMesh) {
-        const targetScale = isActive ? 1.48 + 0.16 * Math.sin(t * 4.2) : 0.92;
+        const targetScale = isActive ? 1.5 + 0.14 * Math.sin(t * 4.0) : 0.94;
         dotMesh.scale.setScalar(THREE.MathUtils.lerp(dotMesh.scale.x, targetScale, 1 - Math.exp(-dt * 9)));
       }
 
-      // Expanding emerald pulse ring around active country pin
+      // Expanding icy blue-white pulse ring around active country pin
       const ringMesh = ringRefs.current[i];
       const ringMat = ringMaterials[i];
       if (ringMesh && ringMat) {
+        ringMat.color.copy(_colorRingBlueWhite);
         if (isActive && frontVis > 0.1) {
-          const pulse = reducedMotion ? 0.5 : (t * 0.75 + i * 0.13) % 1;
-          ringMesh.scale.setScalar(1.0 + pulse * 2.5);
-          ringMat.opacity = (1 - pulse) * 0.85 * frontVis * activityReveal;
+          const pulse = reducedMotion ? 0.45 : (t * 0.72 + i * 0.13) % 1;
+          ringMesh.scale.setScalar(1.0 + pulse * 2.6);
+          ringMat.opacity = (1 - pulse) * 0.9 * frontVis * activityReveal;
         } else {
           ringMat.opacity = 0;
         }
@@ -984,7 +1028,8 @@ export default function GlobalClientEarth({ reducedMotion = false }: GlobalClien
   });
 
   const [activeId, setActiveId] = useState<string>(CLIENT_BEACONS[0].id);
-  const [hasInteracted, setHasInteracted] = useState(false);
+  const activeIdStateRef = useRef<string>(CLIENT_BEACONS[0].id);
+  const [, setHasInteracted] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [mountWebgl, setMountWebgl] = useState(false);
   const [inView, setInView] = useState(false);
@@ -992,6 +1037,14 @@ export default function GlobalClientEarth({ reducedMotion = false }: GlobalClien
   const [contextLost, setContextLost] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
   const isSoftwareGl = useMemo(() => detectSoftwareGl(), []);
+
+  const handleTextureReady = useCallback(() => {
+    setTexReady(true);
+  }, []);
+
+  useEffect(() => {
+    activeIdStateRef.current = activeId;
+  }, [activeId]);
 
   const activeBeacon = useMemo(
     () => CLIENT_BEACONS.find((b) => b.id === activeId) ?? CLIENT_BEACONS[0],
@@ -1002,6 +1055,7 @@ export default function GlobalClientEarth({ reducedMotion = false }: GlobalClien
     const target = getTargetRotationForBeacon(beacon);
     controlRef.current.focusTarget = { yaw: target.yaw, pitch: target.pitch, id: beacon.id };
     controlRef.current.lastInteractMs = performance.now();
+    activeIdStateRef.current = beacon.id;
     setActiveId(beacon.id);
     if (userInitiated) setHasInteracted(true);
   }, []);
@@ -1026,64 +1080,31 @@ export default function GlobalClientEarth({ reducedMotion = false }: GlobalClien
         if (visible) setMountWebgl(true);
         setInView(visible);
       },
-      { rootMargin: '1400px 0px', threshold: 0.01 }
+      { rootMargin: '550px 0px', threshold: 0.01 }
     );
     io.observe(el);
-    // Warm up the HDR Earth textures quietly after the opening RARE animation settles
-    const warmTimer = window.setTimeout(() => setMountWebgl(true), 1500);
-    return () => {
-      window.clearTimeout(warmTimer);
-      io.disconnect();
-    };
+    return () => io.disconnect();
   }, []);
 
+  // Keep Earth permanently at full brightness/opacity — never fade out to black
   useEffect(() => {
-    if (reducedMotion) {
-      revealRef.current = 1;
-      targetRevealRef.current = 1;
-      exitFadeRef.current = 1;
-      targetExitFadeRef.current = 1;
-      return;
-    }
-    const el = sectionRef.current;
-    if (!el) return;
-
-    const update = () => {
-      const rect = el.getBoundingClientRect();
-      const vh = window.innerHeight || 1;
-      const enterProgress = (vh - rect.top) / (vh * 0.85);
-      targetRevealRef.current = Math.max(0.9, Math.min(1, enterProgress));
-
-      const leaveProgress = Math.max(0, Math.min(1, rect.bottom / (vh * 0.45)));
-      targetExitFadeRef.current = rect.bottom < vh * 0.45 ? leaveProgress : 1;
-    };
-
-    update();
-    window.addEventListener('scroll', update, { passive: true });
-    window.addEventListener('resize', update, { passive: true });
-    return () => {
-      window.removeEventListener('scroll', update);
-      window.removeEventListener('resize', update);
-    };
-  }, [reducedMotion]);
+    revealRef.current = 1;
+    targetRevealRef.current = 1;
+    exitFadeRef.current = 1;
+    targetExitFadeRef.current = 1;
+  }, []);
 
   // Smooth DOM projection loop for interactive country pins & floating active review card
+  // (reads activeIdStateRef instead of restarting the RAF loop on every click!)
   useEffect(() => {
     if (!inView && !reducedMotion) return;
     let raf = 0;
-    let last = performance.now();
 
-    const sync = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-
-      const damp = 1 - Math.exp(-dt * 4.5);
-      revealRef.current += (targetRevealRef.current - revealRef.current) * damp;
-      exitFadeRef.current += (targetExitFadeRef.current - exitFadeRef.current) * damp;
-
+    const sync = () => {
       const stageW = stageRef.current?.clientWidth || 1;
       const stageH = stageRef.current?.clientHeight || 1;
       const frames = projectedRef.current;
+      const curActiveId = activeIdStateRef.current;
 
       for (let i = 0; i < frames.length; i++) {
         const f = frames[i];
@@ -1096,10 +1117,9 @@ export default function GlobalClientEarth({ reducedMotion = false }: GlobalClien
         }
       }
 
-      // Position active review card cleanly beside the active country (desktop) without clipping stage edges
       const cardEl = reviewCardRef.current;
       if (cardEl && !isMobile) {
-        const activeFrame = frames.find((f) => f.id === activeId);
+        const activeFrame = frames.find((f) => f.id === curActiveId);
         if (activeFrame && activeFrame.visible) {
           const cardW = 300;
           const cardH = 148;
@@ -1113,6 +1133,8 @@ export default function GlobalClientEarth({ reducedMotion = false }: GlobalClien
         } else {
           cardEl.style.opacity = '0';
         }
+      } else if (cardEl && isMobile) {
+        cardEl.style.opacity = '1';
       }
 
       raf = window.requestAnimationFrame(sync);
@@ -1120,7 +1142,7 @@ export default function GlobalClientEarth({ reducedMotion = false }: GlobalClien
 
     raf = window.requestAnimationFrame(sync);
     return () => window.cancelAnimationFrame(raf);
-  }, [inView, reducedMotion, activeId, isMobile]);
+  }, [inView, reducedMotion, isMobile]);
 
   // Direct pointer drag interaction handlers
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1249,13 +1271,13 @@ export default function GlobalClientEarth({ reducedMotion = false }: GlobalClien
               <Canvas
                 frameloop={texReady && !inView ? 'demand' : 'always'}
                 camera={{ position: [0, 0, isMobile ? 5.15 : 4.45], fov: 42 }}
-                dpr={isSoftwareGl || isMobile ? 1 : [1, 1.75]}
+                dpr={isSoftwareGl ? 1 : isMobile ? [1, 1.5] : [1, 2]}
                 gl={{
                   alpha: false,
-                  antialias: !isSoftwareGl && !isMobile,
+                  antialias: !isSoftwareGl,
                   powerPreference: 'high-performance',
                   toneMapping: THREE.ACESFilmicToneMapping,
-                  toneMappingExposure: 1.1,
+                  toneMappingExposure: 1.14,
                 }}
                 onCreated={({ gl }) => {
                   const dom = gl.domElement;
@@ -1266,7 +1288,7 @@ export default function GlobalClientEarth({ reducedMotion = false }: GlobalClien
                   dom.addEventListener('webglcontextrestored', () => setContextLost(false));
                 }}
               >
-                <color attach="background" args={['#030305']} />
+                <color attach="background" args={['#030408']} />
                 <EarthStarfield reducedMotion={reducedMotion} />
                 <EarthScene
                   revealRef={revealRef}
@@ -1275,7 +1297,7 @@ export default function GlobalClientEarth({ reducedMotion = false }: GlobalClien
                   controlRef={controlRef}
                   activeBeaconId={activeId}
                   onAutoActiveChange={setActiveId}
-                  onTextureReady={() => setTexReady(true)}
+                  onTextureReady={handleTextureReady}
                   reducedMotion={reducedMotion}
                   isMobile={isMobile}
                   isSoftwareGl={isSoftwareGl}
@@ -1311,10 +1333,9 @@ export default function GlobalClientEarth({ reducedMotion = false }: GlobalClien
           })}
         </div>
 
-        {/* Active Country Review Card with animated emerald green stars */}
+        {/* Active Country Review Card (stable ref node — never remounts or flashes at 0,0) */}
         <div
           ref={reviewCardRef}
-          key={activeBeacon.id}
           className={`rb-earth-review-card${isMobile ? ' is-mobile-dock' : ''}`}
           role="status"
           aria-live="polite"

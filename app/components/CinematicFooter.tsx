@@ -7,6 +7,7 @@ import type { LaunchOrigin } from './ProjectApplication';
 import {
   buildExhibitionMediaCatalog,
   cleanProjectTitle,
+  isLightweightPreviewVideo,
   type ExhibitionMediaItem,
 } from './portfolioWorldMedia';
 
@@ -48,7 +49,7 @@ const ROW_CONFIGS: CurvedRowConfig[] = [
     direction: -1,
     speedDegPerSec: 3.1,
     tiltXDeg: 7.5,
-    cols: 12,
+    cols: 8,
     aspect: '16 / 10',
     offset: 0,
   },
@@ -57,27 +58,27 @@ const ROW_CONFIGS: CurvedRowConfig[] = [
     direction: 1,
     speedDegPerSec: 2.5,
     tiltXDeg: 3.5,
-    cols: 12,
+    cols: 8,
     aspect: '16 / 10',
-    offset: 4,
+    offset: 3,
   },
   {
     id: 'bot-inner',
     direction: -1,
     speedDegPerSec: 2.7,
     tiltXDeg: -3.5,
-    cols: 12,
+    cols: 8,
     aspect: '16 / 10',
-    offset: 8,
+    offset: 6,
   },
   {
     id: 'bot-outer',
     direction: 1,
     speedDegPerSec: 3.3,
     tiltXDeg: -7.5,
-    cols: 12,
+    cols: 8,
     aspect: '16 / 10',
-    offset: 13,
+    offset: 9,
   },
 ];
 
@@ -93,15 +94,16 @@ interface CurvedTileCardProps {
 function CurvedTileCard({
   tile,
   active,
+  allowVideo,
   aspect,
   reducedMotion,
   onSelectProject,
   registerEl,
-}: CurvedTileCardProps) {
+}: CurvedTileCardProps & { allowVideo: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [videoFailed, setVideoFailed] = useState(false);
 
-  const shouldRenderVideo = Boolean(tile.videoUrl && !videoFailed);
+  const shouldRenderVideo = Boolean(allowVideo && active && tile.videoUrl && !videoFailed);
 
   useEffect(() => {
     const vid = videoRef.current;
@@ -150,7 +152,7 @@ function CurvedTileCard({
             muted
             loop
             playsInline
-            preload={active ? 'auto' : 'none'}
+            preload="metadata"
             aria-hidden="true"
             onCanPlay={(e) => {
               if (active && !reducedMotion && e.currentTarget.paused) {
@@ -204,32 +206,39 @@ export default function CinematicFooter({
         setInView(visible);
         if (visible) setEntered(true);
       },
-      { rootMargin: '1600px 0px', threshold: 0.01 }
+      { rootMargin: '280px 0px', threshold: 0.01 }
     );
     io.observe(el);
     return () => io.disconnect();
   }, []);
 
-  // Build pure VIDEO-ONLY pool from all hero videos, additional reels, and all 5 new Shopify URLs
+  // Build fast-loading VIDEO pool using compact web-ready MP4s only (skip .mov & 15-19MB clips)
   const rows = useMemo(() => {
     const catalog: ExhibitionMediaItem[] = buildExhibitionMediaCatalog(projects);
-    const videoOnly: CurvedTile[] = catalog
-      .filter((item) => Boolean(item.videoUrl))
-      .map((item, idx) => ({
-        key: `vid-${item.id}`,
-        projectSlug: item.project.slug,
-        title: cleanProjectTitle(item.title),
-        videoUrl: item.videoUrl,
-        posterUrl:
-          item.posterUrl ||
-          STUDIO_POSTER_FALLBACKS[idx % STUDIO_POSTER_FALLBACKS.length],
-      }));
+    const fastOnly = catalog.filter((item) => isLightweightPreviewVideo(item.videoUrl));
+    const sourcePool = fastOnly.length > 0 ? fastOnly : catalog.filter((item) => Boolean(item.videoUrl));
+    const videoOnly: CurvedTile[] = sourcePool.map((item, idx) => ({
+      key: `vid-${item.id}`,
+      projectSlug: item.project.slug,
+      title: cleanProjectTitle(item.title),
+      videoUrl: item.videoUrl,
+      posterUrl:
+        item.posterUrl ||
+        STUDIO_POSTER_FALLBACKS[idx % STUDIO_POSTER_FALLBACKS.length],
+    }));
 
     if (videoOnly.length === 0) {
       return [] as Array<{ config: CurvedRowConfig; tiles: CurvedTile[] }>;
     }
 
-    return ROW_CONFIGS.map((config) => {
+    const activeConfigs = isMobile
+      ? [
+          { ...ROW_CONFIGS[0], cols: 6 },
+          { ...ROW_CONFIGS[2], cols: 6 },
+        ]
+      : ROW_CONFIGS;
+
+    return activeConfigs.map((config) => {
       const tiles: CurvedTile[] = [];
       for (let i = 0; i < config.cols; i++) {
         const base = videoOnly[(config.offset + i) % videoOnly.length];
@@ -240,7 +249,7 @@ export default function CinematicFooter({
       }
       return { config, tiles };
     });
-  }, [projects]);
+  }, [projects, isMobile]);
 
   // Smooth concave cylinder positioning loop (zero React re-renders per frame)
   useEffect(() => {
@@ -358,11 +367,12 @@ export default function CinematicFooter({
                 if (hoveredRowRef.current === config.id) hoveredRowRef.current = null;
               }}
             >
-              {tiles.map((tile) => (
+              {tiles.map((tile, tileIdx) => (
                 <CurvedTileCard
                   key={tile.key}
                   tile={tile}
                   active={inView && !reducedMotion}
+                  allowVideo={isMobile ? tileIdx % 3 === 0 : tileIdx === 2 || tileIdx === 5}
                   aspect={config.aspect}
                   reducedMotion={reducedMotion}
                   onSelectProject={onSelectProject}
@@ -403,11 +413,12 @@ export default function CinematicFooter({
                 if (hoveredRowRef.current === config.id) hoveredRowRef.current = null;
               }}
             >
-              {tiles.map((tile) => (
+              {tiles.map((tile, tileIdx) => (
                 <CurvedTileCard
                   key={tile.key}
                   tile={tile}
                   active={inView && !reducedMotion}
+                  allowVideo={isMobile ? tileIdx % 3 === 1 : tileIdx === 1 || tileIdx === 4}
                   aspect={config.aspect}
                   reducedMotion={reducedMotion}
                   onSelectProject={onSelectProject}

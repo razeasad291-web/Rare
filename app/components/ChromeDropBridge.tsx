@@ -142,26 +142,7 @@ export default function ChromeDropBridge({
     return () => window.removeEventListener('resize', check);
   }, []);
 
-  // Eagerly pre-mount drop WebGL canvas on idle so it is instant when scrolling to "Start. Join it today."
-  useEffect(() => {
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    let timerId: number | undefined;
-    let idleId: number | undefined;
-    if (win.requestIdleCallback) {
-      idleId = win.requestIdleCallback(() => setMountDrop(true), { timeout: 600 });
-    } else {
-      timerId = window.setTimeout(() => setMountDrop(true), 220);
-    }
-    return () => {
-      if (idleId !== undefined && win.cancelIdleCallback) win.cancelIdleCallback(idleId);
-      if (timerId !== undefined) window.clearTimeout(timerId);
-    };
-  }, []);
-
-  // Pause render loop cleanly when far off-screen
+  // Mount and run drop WebGL canvas only as user scrolls toward "Start. Join it today."
   useEffect(() => {
     const el = dropSectionRef.current;
     if (!el) return;
@@ -171,7 +152,7 @@ export default function ChromeDropBridge({
         if (visible) setMountDrop(true);
         setDropActive(visible);
       },
-      { rootMargin: '1400px 0px' }
+      { rootMargin: '360px 0px' }
     );
     io.observe(el);
     return () => io.disconnect();

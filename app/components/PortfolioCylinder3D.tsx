@@ -230,7 +230,7 @@ function CylinderWorld({
       drawPosterCanvas(canvas, project, idx, null);
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 4;
+      tex.anisotropy = isPortrait ? 1 : 4;
       posters.set(project.id, tex);
 
       if (project.heroVideoUrl && project.heroVideoUrl.trim().length > 0) {
@@ -250,7 +250,7 @@ function CylinderWorld({
     });
 
     return { posters, videos, projectUrlMap };
-  }, [projects]);
+  }, [projects, isPortrait]);
 
   // Clean GPU & video element teardown
   useEffect(() => {
@@ -382,11 +382,31 @@ function CylinderWorld({
       }
     }
 
-    // Throttle video playback check; bind each unique VideoTexture immediately when first frame is ready
-    if (t - lastVideoCheckRef.current > 0.12 && mediaPool.projectUrlMap.size > 0) {
+    // Smart priority video loader: only decode & play the front-facing panels so
+    // the 360° archive loads near-instantly on mobile without decoder stalls or flickers.
+    if (galleryVisible && t - lastVideoCheckRef.current > 0.16 && mediaPool.projectUrlMap.size > 0) {
       lastVideoCheckRef.current = t;
+      const maxActive = isPortrait ? 3 : 5;
 
-      mediaPool.projectUrlMap.forEach((url, projectId) => {
+      const ranked = slots
+        .map((s) => ({
+          projectId: s.project.id,
+          url: mediaPool.projectUrlMap.get(s.project.id) ?? '',
+          facing: -Math.cos(s.angle + currentYaw),
+        }))
+        .filter((item) => item.url.length > 0)
+        .sort((a, b) => b.facing - a.facing);
+
+      const activeSet = new Set(ranked.slice(0, maxActive).map((r) => r.projectId));
+
+      // Pause any off-angle video immediately to free hardware decoders on mobile
+      mediaPool.videos.forEach((entry, projectId) => {
+        if (!activeSet.has(projectId) && !entry.video.paused) {
+          entry.video.pause();
+        }
+      });
+
+      ranked.slice(0, maxActive).forEach(({ projectId, url }, rankIdx) => {
         let entry = mediaPool.videos.get(projectId);
         if (!entry) {
           const video = document.createElement('video');
@@ -395,77 +415,83 @@ function CylinderWorld({
           video.defaultMuted = true;
           video.loop = true;
           video.playsInline = true;
-          video.autoplay = true;
-          video.preload = 'auto';
+          video.preload = rankIdx < 2 ? 'auto' : 'metadata';
           video.src = url;
           video.load();
-            const texture = new THREE.VideoTexture(video);
-            texture.colorSpace = THREE.SRGBColorSpace;
-            texture.minFilter = THREE.LinearFilter;
-            texture.magFilter = THREE.LinearFilter;
-            texture.anisotropy = 4;
-            texture.generateMipmaps = false;
-            texture.wrapS = THREE.ClampToEdgeWrapping;
-            texture.wrapT = THREE.ClampToEdgeWrapping;
 
-            const applyCoverCrop = () => {
-              if (video.videoWidth > 0 && video.videoHeight > 0) {
-                const videoAspect = video.videoWidth / video.videoHeight;
-                if (videoAspect > panelAspect) {
-                  const scaleX = panelAspect / videoAspect;
-                  texture.repeat.set(scaleX, 1);
-                  texture.offset.set((1 - scaleX) / 2, 0);
-                } else {
-                  const scaleY = videoAspect / panelAspect;
-                  texture.repeat.set(1, scaleY);
-                  texture.offset.set(0, (1 - scaleY) / 2);
-                }
-                texture.needsUpdate = true;
+          const texture = new THREE.VideoTexture(video);
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.minFilter = THREE.LinearFilter;
+          texture.magFilter = THREE.LinearFilter;
+          texture.anisotropy = isPortrait ? 1 : 4;
+          texture.generateMipmaps = false;
+          texture.wrapS = THREE.ClampToEdgeWrapping;
+          texture.wrapT = THREE.ClampToEdgeWrapping;
+
+          const applyCoverCrop = () => {
+            if (video.videoWidth > 0 && video.videoHeight > 0) {
+              const videoAspect = video.videoWidth / video.videoHeight;
+              if (videoAspect > panelAspect) {
+                const scaleX = panelAspect / videoAspect;
+                texture.repeat.set(scaleX, 1);
+                texture.offset.set((1 - scaleX) / 2, 0);
+              } else {
+                const scaleY = videoAspect / panelAspect;
+                texture.repeat.set(1, scaleY);
+                texture.offset.set(0, (1 - scaleY) / 2);
               }
-            };
+              texture.needsUpdate = true;
+            }
+          };
 
-            const attachTextureOnce = () => {
-              const target = mediaPool.videos.get(projectId);
-              if (!target || target.bound || target.failed || video.readyState < 2) return;
-              target.bound = true;
-              target.loaded = true;
-              applyCoverCrop();
-              const slotId = `slot-${projectId}`;
-              const mat = matRefs.current[slotId];
-              if (mat && mat.map !== target.texture) {
-                mat.map = target.texture;
-                mat.needsUpdate = true;
-              }
-              video.removeEventListener('loadeddata', attachTextureOnce);
-              video.removeEventListener('canplay', attachTextureOnce);
-              video.removeEventListener('playing', attachTextureOnce);
-            };
+          const attachTextureOnce = () => {
+            const target = mediaPool.videos.get(projectId);
+            if (!target || target.bound || target.failed) return;
+            if (video.readyState < 2 || video.videoWidth <= 0) return;
+            target.bound = true;
+            target.loaded = true;
+            applyCoverCrop();
+            const slotId = `slot-${projectId}`;
+            const mat = matRefs.current[slotId];
+            if (mat && mat.map !== target.texture) {
+              mat.map = target.texture;
+              mat.needsUpdate = true;
+            }
+            video.removeEventListener('loadeddata', attachTextureOnce);
+            video.removeEventListener('canplay', attachTextureOnce);
+            video.removeEventListener('playing', attachTextureOnce);
+            video.removeEventListener('timeupdate', attachTextureOnce);
+          };
 
-            const onError = () => {
-              const target = mediaPool.videos.get(projectId);
-              if (target) {
-                target.failed = true;
-                target.playPending = false;
-              }
-            };
+          const onError = () => {
+            const target = mediaPool.videos.get(projectId);
+            if (target) {
+              target.failed = true;
+              target.playPending = false;
+            }
+          };
 
-            const cleanup = () => {
-              video.removeEventListener('loadedmetadata', applyCoverCrop);
-              video.removeEventListener('loadeddata', attachTextureOnce);
-              video.removeEventListener('canplay', attachTextureOnce);
-              video.removeEventListener('playing', attachTextureOnce);
-              video.removeEventListener('error', onError);
-            };
+          const cleanup = () => {
+            video.removeEventListener('loadedmetadata', applyCoverCrop);
+            video.removeEventListener('loadeddata', attachTextureOnce);
+            video.removeEventListener('canplay', attachTextureOnce);
+            video.removeEventListener('playing', attachTextureOnce);
+            video.removeEventListener('timeupdate', attachTextureOnce);
+            video.removeEventListener('error', onError);
+          };
 
-            entry = { video, texture, loaded: false, bound: false, failed: false, playPending: false, cleanup };
-            mediaPool.videos.set(projectId, entry);
+          entry = { video, texture, loaded: false, bound: false, failed: false, playPending: false, cleanup };
+          mediaPool.videos.set(projectId, entry);
 
-            video.addEventListener('loadedmetadata', applyCoverCrop);
-            video.addEventListener('loadeddata', attachTextureOnce);
-            video.addEventListener('canplay', attachTextureOnce);
-            video.addEventListener('playing', attachTextureOnce);
-            video.addEventListener('error', onError);
-          }
+          video.addEventListener('loadedmetadata', applyCoverCrop);
+          video.addEventListener('loadeddata', attachTextureOnce);
+          video.addEventListener('canplay', attachTextureOnce);
+          video.addEventListener('playing', attachTextureOnce);
+          video.addEventListener('timeupdate', attachTextureOnce);
+          video.addEventListener('error', onError);
+        } else if (rankIdx < 2 && entry.video.preload !== 'auto') {
+          entry.video.preload = 'auto';
+        }
 
         if (entry.video.paused && !entry.failed && !entry.playPending) {
           entry.video.muted = true;
@@ -490,30 +516,16 @@ function CylinderWorld({
       {/* Clean orbital chrome rails spaced well clear of the film panels */}
       <group ref={ringsRef}>
         <mesh position={[0, railY, 0]} rotation={[Math.PI / 2, 0, 0]} renderOrder={0}>
-          <torusGeometry args={[baseRadius + 0.36, 0.028, 18, 144]} />
-          <meshPhysicalMaterial
-            color="#cfd4dc"
-            metalness={1.0}
-            roughness={0.048}
-            clearcoat={1.0}
-            clearcoatRoughness={0.025}
-            envMapIntensity={1.55}
-          />
+          <torusGeometry args={[baseRadius + 0.36, 0.028, 12, isPortrait ? 64 : 96]} />
+          <meshStandardMaterial color="#cfd4dc" metalness={0.96} roughness={0.14} envMapIntensity={1.4} />
         </mesh>
         <mesh position={[0, -railY, 0]} rotation={[Math.PI / 2, 0, 0]} renderOrder={0}>
-          <torusGeometry args={[baseRadius + 0.36, 0.028, 18, 144]} />
-          <meshPhysicalMaterial
-            color="#cfd4dc"
-            metalness={1.0}
-            roughness={0.048}
-            clearcoat={1.0}
-            clearcoatRoughness={0.025}
-            envMapIntensity={1.55}
-          />
+          <torusGeometry args={[baseRadius + 0.36, 0.028, 12, isPortrait ? 64 : 96]} />
+          <meshStandardMaterial color="#cfd4dc" metalness={0.96} roughness={0.14} envMapIntensity={1.4} />
         </mesh>
         <mesh position={[0, 0, 0]} rotation={[Math.PI / 2, 0.14, 0]} renderOrder={0}>
-          <torusGeometry args={[baseRadius + 0.68, 0.013, 12, 144]} />
-          <meshPhysicalMaterial color="#828790" metalness={0.98} roughness={0.16} envMapIntensity={1.32} />
+          <torusGeometry args={[baseRadius + 0.68, 0.013, 10, isPortrait ? 64 : 96]} />
+          <meshStandardMaterial color="#828790" metalness={0.95} roughness={0.2} envMapIntensity={1.2} />
         </mesh>
       </group>
 
@@ -617,7 +629,7 @@ export default function PortfolioCylinder3D({
         isGalleryVisible.current = visible;
         setGalleryActive(visible);
       },
-      { rootMargin: '1400px 0px', threshold: 0.01 }
+      { rootMargin: '450px 0px', threshold: 0.01 }
     );
     io.observe(el);
     return () => io.disconnect();
